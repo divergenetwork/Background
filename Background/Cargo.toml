@@ -1,0 +1,24 @@
+# The image `background`: the tool an agent has its own tool calls
+# made with, in the background, once or on a schedule.
+[package]
+name = "background"
+publish = false
+# The image's version: what a release tags it with.
+version = "1.0.0"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "background"
+path = "src/main.rs"
+
+[dependencies]
+diverge-sdk = { workspace = true }
+axum = { workspace = true }
+rmcp = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "time"] }
