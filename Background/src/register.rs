@@ -47,7 +47,8 @@ fn agent(request: &Request) -> Result<key::Agent, String> {
 ///    [`agent`].
 /// 3. A second registration is `409`, whatever it carries.
 /// 4. Otherwise `200`, with [`permissions`]. A tool declares no
-///    dependencies.
+///    dependencies. The jobs are run from then on: see
+///    [`serve`](crate::jobs::serve).
 pub async fn register(State(state): State<Shared>, Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
     // Rule 1.
     serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "kind": "arguments", "error": error.to_string() }))))?;
@@ -57,7 +58,8 @@ pub async fn register(State(state): State<Shared>, Json(request): Json<Request>)
     if state.agent.set(agent).is_err() {
         return Err((StatusCode::CONFLICT, Json(json!({ "kind": "registered", "error": "already registered, and it never changes" }))));
     }
-    // Rule 4.
+    // Rule 4. The jobs run from now on, for the container's life.
+    tokio::spawn(crate::jobs::serve(state.clone()));
     Ok((StatusCode::OK, Json(Response { dependencies: Vec::new(), permissions: permissions() })))
 }
 

@@ -1,0 +1,180 @@
+//! The daemon, as this tool asks of it: a tool called as its agent,
+//! and its agent told something.
+//!
+//! The rules:
+//!
+//! 1. **A call is made as the agent.** The tool connects to the daemon
+//!    as the agent it is of, and the daemon serves the call exactly as
+//!    it serves one the agent's own container makes: from the tools
+//!    the agent has, by the names the agent sees them by, logged as
+//!    the agent's.
+//! 2. **A connection is one call's.** It is opened for the call and
+//!    closed after it, whatever becomes of the call. The daemon holds
+//!    the agent's container up for as long as one is open.
+//! 3. **A call has one end**: what the tool answered, or why there is
+//!    no answer. Both are content, and the second is an error.
+//! 4. **A call that is stopped has no end.** Its connection is closed,
+//!    which ends the call at the daemon, and nothing is answered.
+//! 5. **No call is given up on.** It lasts until the tool answers, the
+//!    daemon ends it, or it is stopped.
+//! 6. **An agent is told something by a message**, as a chat message
+//!    from anyone is: one that is not running is started by it.
+
+use diverge_sdk::container_proxy::inside::Client;
+use diverge_sdk::daemon::endpoints::agents::{connect, message};
+use diverge_sdk::daemon::{key, reference};
+use rmcp::model::{CallToolRequestParams, ContentBlock, JsonObject};
+use tokio::sync::oneshot;
+
+use crate::daemon::Daemon;
+
+/// What a call came to: rule 3.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    /// Whether the call failed: the tool said so, or there is no
+    /// answer.
+    pub error: bool,
+    /// What the tool answered, or why there is no answer.
+    pub content: Vec<ContentBlock>,
+}
+
+impl Answer {
+    /// No answer, and `why`.
+    pub fn none(why: impl Into<String>) -> Answer {
+        Answer { error: true, content: vec![ContentBlock::text(why)] }
+    }
+}
+
+/// What the tool calls through: the daemon, or in a test, a fake.
+#[derive(Default)]
+pub struct Calls {
+    /// The daemon, over the connection kept.
+    daemon: Daemon,
+    /// A fake, which a test plays the daemon's part through: asked in
+    /// the daemon's place, where there is one.
+    #[cfg(test)]
+    fake: Option<std::sync::Arc<fake::Fake>>,
+}
+
+/// The agent, as a request names it.
+fn named(agent: &key::Agent) -> reference::Agent {
+    reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }
+}
+
+impl Calls {
+    /// Call `tool` with `arguments`, as `agent`: rules 1 to 5. Nothing
+    /// where `stop` was sent before the call ended.
+    pub async fn call(&self, client: &Client, agent: &key::Agent, tool: &str, arguments: JsonObject, mut stop: oneshot::Receiver<()>) -> Option<Answer> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return fake.call(tool, arguments, stop).await;
+        }
+        // Rule 1.
+        let request = connect::client::request::Frame { agent: named(agent), relay: None };
+        let connected = self
+            .daemon
+            .open(client, "the connection as the agent", |handle| {
+                let request = request.clone();
+                async move { connect::client::execute::execute(&handle, &request).await }
+            })
+            .await;
+        let connected = match connected {
+            Ok(connected) => connected,
+            Err(why) => return Some(Answer::none(why)),
+        };
+        let answer = tokio::select! {
+            // Rule 3.
+            answered = connected.call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(arguments)) => Some(match answered {
+                Ok(result) => {
+                    let mut content = result.content;
+                    // What a tool answers as structure alone is still read.
+                    if let (true, Some(structured)) = (content.is_empty(), &result.structured_content) {
+                        content.push(ContentBlock::text(structured.to_string()));
+                    }
+                    Answer { error: result.is_error == Some(true), content }
+                }
+                Err(error) => Answer::none(format!("the call was made, and no answer came back: {error}")),
+            }),
+            // Rule 4. A sender that is let go stops nothing.
+            Ok(()) = &mut stop => None,
+        };
+        // Rule 2.
+        let _ = connected.disconnect().await;
+        answer
+    }
+
+    /// Tell `agent` the `text`, as a message to it: rule 6.
+    pub async fn tell(&self, client: &Client, agent: &key::Agent, text: String) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            fake.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(text);
+            return Ok(());
+        }
+        let request = message::client::request::Frame { agent: named(agent), message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] }, watch: None, relay: None };
+        let answered = self
+            .daemon
+            .open(client, "the message", |handle| {
+                let request = request.clone();
+                async move { message::client::execute::execute(&handle, &request).await }
+            })
+            .await?;
+        match answered {
+            message::server::response::Frame::Delivered => Ok(()),
+            other => Err(format!("the daemon did not deliver the message: {}", serde_json::to_string(&other).unwrap_or_default())),
+        }
+    }
+}
+
+/// The daemon's part, played by a test.
+#[cfg(test)]
+pub mod fake {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use tokio::sync::Notify;
+
+    use super::*;
+
+    /// A daemon that answers every call `done`, unless the test says
+    /// otherwise, and keeps what it was asked.
+    #[derive(Default)]
+    pub struct Fake {
+        /// Every call made, in order: the tool, and what with.
+        pub called: Mutex<Vec<(String, JsonObject)>>,
+        /// What the next calls answer, in order, in place of `done`.
+        pub answers: Mutex<VecDeque<Answer>>,
+        /// Where there is one, a call does not end until it is
+        /// notified, once for each call.
+        pub gate: Mutex<Option<Arc<Notify>>>,
+        /// How many calls were stopped.
+        pub stopped: AtomicUsize,
+        /// Everything the agent was told, in order.
+        pub told: Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        /// A call: rules 3 and 4.
+        pub async fn call(&self, tool: &str, arguments: JsonObject, mut stop: oneshot::Receiver<()>) -> Option<Answer> {
+            self.called.lock().unwrap_or_else(PoisonError::into_inner).push((tool.to_string(), arguments));
+            let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(gate) = gate {
+                tokio::select! {
+                    () = gate.notified() => {}
+                    Ok(()) = &mut stop => {
+                        self.stopped.fetch_add(1, Ordering::SeqCst);
+                        return None;
+                    }
+                }
+            }
+            Some(self.answers.lock().unwrap_or_else(PoisonError::into_inner).pop_front().unwrap_or(Answer { error: false, content: vec![ContentBlock::text("done")] }))
+        }
+    }
+
+    impl Calls {
+        /// What calls through `fake`, and no daemon.
+        pub fn of(fake: Arc<Fake>) -> Calls {
+            Calls { daemon: Daemon::default(), fake: Some(fake) }
+        }
+    }
+}
