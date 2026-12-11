@@ -68,7 +68,7 @@ Background is a dependency tool. An agent's image declares it:
 {
   "tool": "x_psychological_operations_run_psyop",
   "arguments": { "name": "eth" },
-  "schedule": { "start": "2026-12-12T09:00:00Z", "every_seconds": 3600 },
+  "cron": "0 * * * *",
   "count": 24,
   "notification": "The psyop eth ran. Read the queue."
 }
@@ -78,16 +78,25 @@ Background is a dependency tool. An agent's image declares it:
   calls it by. It is not checked when the job is made: a name that is
   no tool's is a run that fails.
 - **`arguments`** is what the tool is called with: `{}` where absent.
-- **With no `schedule` the job runs once, now.**
-- **`schedule`** has `start`, `every_seconds`, or both.
-  - `start` is when the first run is, as an RFC 3339 time with its
-    offset. Absent, now. A time that has passed is now.
-  - `every_seconds` is how long is between one run and the next: from
-    60 to 31622400. Absent, the job runs once.
+- **With no `cron` the job runs once, now.**
+- **`cron`** is a cron expression of five fields: minute, hour, day of
+  the month, month, day of the week. Its times are UTC.
+
+  | `cron` | runs |
+  |---|---|
+  | `0 * * * *` | every hour, on the hour |
+  | `*/15 * * * *` | every quarter of an hour |
+  | `0 9 * * *` | every day at 09:00 UTC |
+  | `30 14 * * 1-5` | Monday to Friday at 14:30 UTC |
+  | `0 9 12 12 *` | on the 12th of December at 09:00 UTC |
+
+  - The job runs at each time the expression names, and the first is
+    the next one after the job is made.
+  - An expression of six or seven fields, with seconds or a year, is
+    refused, and so is one that names no time to come.
 - **`count`** is how many runs the schedule makes. It is refused
-  without `schedule`, and more than 1 is refused where the schedule
-  has no `every_seconds`. Absent, a schedule that repeats does so
-  until the job is deleted.
+  without `cron`. With `count` 1 the job runs once, at the next time
+  `cron` names. Absent, the job runs until it is deleted.
 - **`notification`** is what the agent is told when a run ends, in
   place of the usual: see [the message](#the-message). It is 2000
   characters at most.
@@ -104,7 +113,7 @@ where `count` is absent.
 ```json
 { "jobs": [
   { "id": 3, "tool": "x_psychological_operations_run_psyop", "arguments": { "name": "eth" },
-    "schedule": { "start": "2026-12-12T09:00:00Z", "every_seconds": 3600 }, "count": 24,
+    "cron": "0 * * * *", "count": 24,
     "notification": "The psyop eth ran. Read the queue.", "created": "2026-12-11T20:15:02.114Z",
     "state": "running", "runs": 2, "runs_left": 22, "started": "2026-12-12T10:00:00.031Z",
     "last_started": "2026-12-12T10:00:00.031Z", "next": "2026-12-12T11:00:00Z", "unread": 1 }
@@ -200,8 +209,8 @@ The psyop eth ran. Read the queue.
   daemon ends it, or the job is deleted.
 - **One run of a job at a time.** A job that comes due while a run of
   it is still going skips that time.
-- **A repeat keeps to its times**: the start, and each whole number of
-  periods after it, however long a run takes.
+- **A schedule keeps to its times**, however long a run takes and
+  however late one began.
 - **Times that passed while Background was stopped are not made up.**
   A job that is overdue runs once, and is next due at its next time.
 - **A run that Background's stopping cut off is a failed run.** Its

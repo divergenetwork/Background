@@ -57,14 +57,14 @@ pub fn all() -> Vec<Tool> {
         tool::<Create>(
             "create_job",
             "Have one of this agent's own tools called in the background: `tool`, by the name this agent calls it by, with `arguments`. The call is made for this agent, as this agent, and this call answers at once, with the job and its `id`, without waiting for it. \
-             With no `schedule` the job runs once, now. `schedule` is `{\"start\": …, \"every_seconds\": …}`, either or both: `start` is when the first run is, as an RFC 3339 time such as `2026-12-12T09:00:00Z`, and now where absent; `every_seconds`, 60 at least, has it run again that long after each time it was due, and without it the job runs once. \
-             `count` is how many runs the schedule makes, and is refused without `schedule`; without it a schedule that repeats does so until `delete_job`. \
+             With no `cron` the job runs once, now. `cron` is a cron expression of five fields, minute, hour, day of the month, month and day of the week, in UTC: `0 9 * * *` is every day at 09:00 UTC, `*/15 * * * *` every quarter of an hour. The job runs at each time it names, the first being the next one from now. \
+             `count` is how many runs the schedule makes, and is refused without `cron`: with `count` 1 a job runs once, at the next time `cron` names. Without `count` it runs until `delete_job`. \
              When a run ends, this agent is sent a message, `Job N has finished` between `<Background>` and `</Background>`, and `read_job` reads what the tool answered. `notification`, where given, is what that message says in its place, exactly as written. \
              One run of a job at a time: a time that comes while a run is still going is skipped. At most 64 jobs.",
         ),
         tool::<ListJobs>(
             "list_jobs",
-            "This agent's jobs, as `jobs`, by id: each with its `id`, its `tool` and `arguments`, its `schedule`, `count` and `notification` where it has them, when it was `created`, its `state`, how many `runs` it has begun, `runs_left` where it has a `count`, how many times were `skipped`, when the run in progress `started`, when the last run began as `last_started`, when it is `next` due, and how many results are `unread`. \
+            "This agent's jobs, as `jobs`, by id: each with its `id`, its `tool` and `arguments`, its `cron`, `count` and `notification` where it has them, when it was `created`, its `state`, how many `runs` it has begun, `runs_left` where it has a `count`, how many times were `skipped`, when the run in progress `started`, when the last run began as `last_started`, when it is `next` due, and how many results are `unread`. \
              `state` is `running` while a call is in progress, `scheduled` while it is due again, and `finished` where only its results are left to read. \
              `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again with `after` the last `id` answered. `before` asks for the page that ends just before an id, and `more_before` says there are jobs before the page.",
         ),
@@ -179,21 +179,23 @@ mod tests {
             // What is not what a tool takes is its error, and makes nothing.
             let refused = sent(&call(&state, "create_job", with(json!({ "tool": "t", "count": 3 }))).await);
             assert_eq!(refused["isError"], json!(true));
-            assert!(refused["content"][0]["text"].as_str().expect("why").contains("there is no `schedule`"));
+            assert!(refused["content"][0]["text"].as_str().expect("why").contains("there is no `cron`"));
             assert_eq!(sent(&call(&state, "create_job", with(json!({ "tool": "t", "when": "now" }))).await)["isError"], json!(true));
             // Made, with a time far off, and listed.
-            let made = sent(&call(&state, "create_job", with(json!({ "tool": "x_run_psyop", "arguments": { "name": "eth" }, "schedule": { "start": "2999-01-01T00:00:00Z", "every_seconds": 3600 }, "count": 3, "notification": "Look." }))).await);
-            assert_eq!((made.get("isError"), made["structuredContent"]["id"].clone(), made["structuredContent"]["state"].clone(), made["structuredContent"]["next"].clone()), (Some(&json!(false)), json!(0), json!("scheduled"), json!("2999-01-01T00:00:00Z")));
+            let made = sent(&call(&state, "create_job", with(json!({ "tool": "x_run_psyop", "arguments": { "name": "eth" }, "cron": "0 0 1 1 *", "count": 3, "notification": "Look." }))).await);
+            let next = made["structuredContent"]["next"].as_str().expect("a time").to_string();
+            assert!(next.ends_with("-01-01T00:00:00Z"), "{next}");
+            assert_eq!((made.get("isError"), made["structuredContent"]["id"].clone(), made["structuredContent"]["state"].clone()), (Some(&json!(false)), json!(0), json!("scheduled")));
             let listed = sent(&call(&state, "list_jobs", JsonObject::new()).await);
             assert_eq!(
                 listed["structuredContent"]["jobs"][0],
-                json!({ "id": 0, "tool": "x_run_psyop", "arguments": { "name": "eth" }, "schedule": { "start": "2999-01-01T00:00:00Z", "every_seconds": 3600 }, "count": 3, "notification": "Look.",
-                    "created": made["structuredContent"]["created"], "state": "scheduled", "runs": 0, "runs_left": 3, "next": "2999-01-01T00:00:00Z", "unread": 0 })
+                json!({ "id": 0, "tool": "x_run_psyop", "arguments": { "name": "eth" }, "cron": "0 0 1 1 *", "count": 3, "notification": "Look.",
+                    "created": made["structuredContent"]["created"], "state": "scheduled", "runs": 0, "runs_left": 3, "next": next, "unread": 0 })
             );
             assert_eq!(sent(&call(&state, "list_jobs", with(json!({ "after": 0 }))).await)["structuredContent"], json!({ "jobs": [], "more_before": true, "more_after": false }));
             // Nothing to read yet, and then deleted.
             let unread = sent(&call(&state, "read_job", with(json!({ "id": 0 }))).await);
-            assert!(unread["content"][0]["text"].as_str().expect("why").contains("it next runs at 2999-01-01T00:00:00Z"));
+            assert!(unread["content"][0]["text"].as_str().expect("why").contains(&format!("it next runs at {next}")));
             assert_eq!(sent(&call(&state, "delete_job", with(json!({ "id": 0 }))).await)["structuredContent"], json!({ "id": 0, "deleted": true, "stopped": false }));
             assert_eq!(sent(&call(&state, "delete_job", with(json!({ "id": 0 }))).await)["isError"], json!(true));
             // A result is answered as content: what is said of it, then what the tool answered.

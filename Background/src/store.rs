@@ -36,7 +36,7 @@ pub const KEPT: i64 = 10;
 /// What the database holds: rule 1's ids, the jobs, and the results.
 const TABLES: [&str; 3] = [
     "create sequence if not exists job_ids minvalue 0 start with 0",
-    "create table if not exists jobs (id bigint primary key, tool text not null, arguments jsonb not null, start_at timestamptz, every_seconds bigint, runs bigint, notification text, created timestamptz not null, \
+    "create table if not exists jobs (id bigint primary key, tool text not null, arguments jsonb not null, cron text, runs bigint, notification text, created timestamptz not null, \
      made bigint not null default 0, skipped bigint not null default 0, next_at timestamptz, started timestamptz, last_started timestamptz)",
     "create table if not exists results (job bigint not null, run bigint not null, started timestamptz not null, finished timestamptz not null, error boolean not null, content jsonb not null, primary key (job, run))",
 ];
@@ -48,11 +48,9 @@ pub struct New {
     pub tool: String,
     /// What the tool is called with.
     pub arguments: JsonObject,
-    /// When its schedule starts, where it says.
-    pub start: Option<DateTime<Utc>>,
-    /// How long is between two runs, where it repeats.
-    pub every_seconds: Option<u64>,
-    /// How many runs it makes, where it repeats and says.
+    /// When it runs, as a cron expression, where it has a schedule.
+    pub cron: Option<String>,
+    /// How many runs its schedule makes, where it says.
     pub count: Option<u64>,
     /// What its agent is told when a run ends, in place of the usual.
     pub notification: Option<String>,
@@ -71,11 +69,9 @@ pub struct Job {
     pub tool: String,
     /// What the tool is called with.
     pub arguments: JsonObject,
-    /// When its schedule starts, where it says.
-    pub start: Option<DateTime<Utc>>,
-    /// How long is between two runs, where it repeats.
-    pub every_seconds: Option<u64>,
-    /// How many runs it makes, where it repeats and says.
+    /// When it runs, as a cron expression, where it has a schedule.
+    pub cron: Option<String>,
+    /// How many runs its schedule makes, where it says.
     pub count: Option<u64>,
     /// What its agent is told when a run ends, in place of the usual.
     pub notification: Option<String>,
@@ -177,8 +173,7 @@ fn job(row: &PgRow) -> Result<Job, String> {
         id: number("id")?,
         tool: row.try_get("tool").map_err(failed)?,
         arguments,
-        start: time("start_at")?,
-        every_seconds: maybe("every_seconds")?,
+        cron: row.try_get("cron").map_err(failed)?,
         count: maybe("runs")?,
         notification: row.try_get("notification").map_err(failed)?,
         created: row.try_get("created").map_err(failed)?,
@@ -195,13 +190,12 @@ fn job(row: &PgRow) -> Result<Job, String> {
 /// nothing where there are `most` already: rule 1.
 pub async fn insert(instance: &PgPool, new: &New, most: i64) -> Result<Option<u64>, String> {
     let row = sqlx::query(
-        "insert into jobs (id, tool, arguments, start_at, every_seconds, runs, notification, created, next_at) \
-         select nextval('job_ids'), $1, $2, $3, $4, $5, $6, $7, $8 where (select count(*) from jobs) < $9 returning id",
+        "insert into jobs (id, tool, arguments, cron, runs, notification, created, next_at) \
+         select nextval('job_ids'), $1, $2, $3, $4, $5, $6, $7 where (select count(*) from jobs) < $8 returning id",
     )
     .bind(&new.tool)
     .bind(Json(&new.arguments))
-    .bind(new.start)
-    .bind(new.every_seconds.map(signed))
+    .bind(&new.cron)
     .bind(new.count.map(signed))
     .bind(&new.notification)
     .bind(new.created)
@@ -330,7 +324,7 @@ mod tests {
     }
 
     fn new(tool: &str) -> New {
-        New { tool: tool.to_string(), arguments: JsonObject::new(), start: None, every_seconds: Some(60), count: Some(3), notification: Some("Look.".to_string()), created: at(0), next: at(0) }
+        New { tool: tool.to_string(), arguments: JsonObject::new(), cron: Some("* * * * *".to_string()), count: Some(3), notification: Some("Look.".to_string()), created: at(0), next: at(0) }
     }
 
     fn kept(run: u64) -> Kept {
@@ -350,7 +344,7 @@ mod tests {
             // Rule 1, and no more than the most.
             assert_eq!((insert(instance, &new("first"), 2).await, insert(instance, &new("second"), 2).await, insert(instance, &new("third"), 2).await), (Ok(Some(0)), Ok(Some(1)), Ok(None)));
             let job = get(instance, 0).await.expect("read").expect("there");
-            assert_eq!((job.tool.as_str(), job.every_seconds, job.count, job.notification.as_deref(), job.created, job.next), ("first", Some(60), Some(3), Some("Look."), at(0), Some(at(0))));
+            assert_eq!((job.tool.as_str(), job.cron.as_deref(), job.count, job.notification.as_deref(), job.created, job.next), ("first", Some("* * * * *"), Some(3), Some("Look."), at(0), Some(at(0))));
             assert_eq!((job.made, job.skipped, job.started, job.last_started, job.unread), (0, 0, None, None, 0));
             // Rule 2.
             assert_eq!(due(instance, at(-1)).await.expect("due").len(), 0);

@@ -6,13 +6,13 @@
 //! 1. **A job is one tool and what it is called with.** Every run of
 //!    it makes that call, as the agent: see [`calls`](crate::calls).
 //! 2. **A job with no schedule runs once, now.**
-//! 3. **A schedule says when to start, how often to repeat, or both.**
-//!    With no `every_seconds` the job runs once, at `start`. With one
-//!    it runs at `start`, or now where there is none, and again every
-//!    that many seconds after, for `count` runs or without end.
-//! 4. **A repeat keeps to its times.** A run is due at the start and
-//!    at each whole number of periods after it, however long a run
-//!    takes and however late one began.
+//! 3. **A schedule is a cron expression**, of five fields: minute,
+//!    hour, day of the month, month, day of the week. Its times are
+//!    UTC. The job runs at each time the expression names, for `count`
+//!    runs or without end, and never before the first such time after
+//!    it was made.
+//! 4. **A schedule keeps to its times**, however long a run takes and
+//!    however late one began.
 //! 5. **One run of a job at a time.** A job that comes due while a run
 //!    of it is in progress skips that time, and the skip is counted.
 //! 6. **Times that passed while the tool was stopped are not made
@@ -35,7 +35,8 @@ use std::io::Write as _;
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
+use croner::parser::{CronParser, Seconds, Year};
 use diverge_sdk::daemon::key;
 use rmcp::model::{ContentBlock, JsonObject};
 use schemars::JsonSchema;
@@ -52,12 +53,6 @@ use crate::store::{self, Job, Kept, New};
 /// How many jobs there may be: rule 11.
 pub const MOST: i64 = 64;
 
-/// The least `every_seconds` may be.
-pub const LEAST: u64 = 60;
-
-/// The most `every_seconds` may be: 366 days.
-pub const LONGEST: u64 = 31_622_400;
-
 /// How many characters a tool's name may be.
 pub const TOOL: usize = 200;
 
@@ -73,21 +68,6 @@ const AGAIN: Duration = Duration::from_secs(5);
 /// The longest the wait for the next job is, before looking again.
 const LOOK: Duration = Duration::from_secs(600);
 
-/// When a job runs: rule 3.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Schedule {
-    /// When the first run is, as an RFC 3339 time with its offset:
-    /// `2026-12-12T09:00:00Z`. Absent, now. A time that has passed is
-    /// now.
-    #[serde(default)]
-    pub start: Option<String>,
-    /// How many seconds are between one run and the next: 60 at least.
-    /// Absent, the job runs once.
-    #[serde(default)]
-    pub every_seconds: Option<u64>,
-}
-
 /// What `create_job` takes.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -98,12 +78,13 @@ pub struct Create {
     /// What to call it with. Absent, nothing: `{}`.
     #[serde(default)]
     pub arguments: Option<JsonObject>,
-    /// When to run. Absent, once, now.
+    /// When to run, as a cron expression of five fields, minute, hour,
+    /// day of the month, month and day of the week, in UTC: `0 9 * * *`
+    /// is every day at 09:00 UTC. Absent, once, now.
     #[serde(default)]
-    pub schedule: Option<Schedule>,
-    /// How many runs the schedule makes. Absent, a schedule that
-    /// repeats does so until the job is deleted. Not allowed without
-    /// `schedule`.
+    pub cron: Option<String>,
+    /// How many runs the schedule makes. Absent, it runs until the job
+    /// is deleted. Not allowed without `cron`.
     #[serde(default)]
     pub count: Option<u64>,
     /// What this agent is told when a run ends, exactly as written
@@ -126,21 +107,19 @@ pub fn notice(id: u64, notification: Option<&str>) -> String {
     }
 }
 
-/// When a job that repeats `every` seconds from `anchor` is next due
-/// after `now`: rules 4 and 6.
-pub fn next_due(anchor: DateTime<Utc>, every: u64, now: DateTime<Utc>) -> DateTime<Utc> {
-    if now < anchor {
-        return anchor;
-    }
-    let every = i64::try_from(every).unwrap_or(i64::MAX).max(1);
-    let periods = (now - anchor).num_seconds().div_euclid(every).saturating_add(1);
-    anchor + TimeDelta::try_seconds(periods.saturating_mul(every)).unwrap_or(TimeDelta::MAX)
+/// The first time after `now` that the cron expression `cron` names,
+/// in UTC: rules 3, 4 and 6. What is no expression of five fields, and
+/// one that names no time to come, is refused, with why.
+pub fn next_due(cron: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+    let form = "`cron` is a cron expression of five fields, minute, hour, day of the month, month and day of the week, as `0 9 * * *` for every day at 09:00 UTC";
+    let parsed = CronParser::builder().seconds(Seconds::Disallowed).year(Year::Disallowed).build().parse(cron).map_err(|error| format!("{form}, and `{cron}` is not: {error}"))?;
+    parsed.find_next_occurrence(&now, false).map_err(|error| format!("{form}, and `{cron}` names no time to come: {error}"))
 }
 
 /// The job that `asked` asks for, made at `now`: rules 1 to 3. What is
 /// not a job is refused, with why.
 pub fn planned(asked: Create, now: DateTime<Utc>) -> Result<New, String> {
-    let Create { tool, arguments, schedule, count, notification } = asked;
+    let Create { tool, arguments, cron, count, notification } = asked;
     if tool.is_empty() || tool.chars().count() > TOOL {
         return Err(format!("`tool` is the name of one of this agent's tools, of 1 to {TOOL} characters"));
     }
@@ -149,25 +128,15 @@ pub fn planned(asked: Create, now: DateTime<Utc>) -> Result<New, String> {
     {
         return Err(format!("`notification` is 1 to {NOTIFICATION} characters. Leave it out to be told `Job N has finished`"));
     }
-    let (start, every_seconds, count) = match schedule {
+    let next = match (&cron, count) {
         // Rule 2.
-        None if count.is_some() => return Err("`count` is how many runs a schedule makes, and there is no `schedule`: a job without one runs once, now".to_string()),
-        None => (None, None, None),
+        (None, Some(_)) => return Err("`count` is how many runs a schedule makes, and there is no `cron`: a job without one runs once, now".to_string()),
+        (None, None) => now,
         // Rule 3.
-        Some(Schedule { start: None, every_seconds: None }) => return Err("`schedule` says neither when to `start` nor `every_seconds`: give one, or both, or leave `schedule` out to run once, now".to_string()),
-        Some(Schedule { start, every_seconds }) => {
-            let start = start.map(|start| DateTime::parse_from_rfc3339(&start).map(|start| start.with_timezone(&Utc)).map_err(|error| format!("`schedule.start` is an RFC 3339 time with its offset, as `2026-12-12T09:00:00Z`, and `{start}` is not: {error}"))).transpose()?;
-            match (every_seconds, count) {
-                (_, Some(0)) => return Err("`count` is how many runs the schedule makes, and is at least 1".to_string()),
-                (Some(every), _) if !(LEAST..=LONGEST).contains(&every) => return Err(format!("`schedule.every_seconds` is from {LEAST} to {LONGEST}, and {every} was given")),
-                (None, Some(count)) if count > 1 => return Err(format!("`count` is {count}, and the schedule has no `every_seconds`, so nothing says when the runs after the first are: give `every_seconds`, or leave `count` out")),
-                // A schedule that does not repeat makes one run, whatever it says.
-                (None, _) => (start, None, None),
-                (Some(every), count) => (start, Some(every), count),
-            }
-        }
+        (Some(_), Some(0)) => return Err("`count` is how many runs the schedule makes, and is at least 1".to_string()),
+        (Some(cron), _) => next_due(cron, now)?,
     };
-    Ok(New { tool, arguments: arguments.unwrap_or_default(), start, every_seconds, count, notification, created: now, next: start.unwrap_or(now) })
+    Ok(New { tool, arguments: arguments.unwrap_or_default(), cron, count, notification, created: now, next })
 }
 
 /// A job, as it is stated.
@@ -176,15 +145,8 @@ fn stated(job: &Job) -> Value {
     said_of.insert("id".to_string(), json!(job.id));
     said_of.insert("tool".to_string(), json!(job.tool));
     said_of.insert("arguments".to_string(), Value::Object(job.arguments.clone()));
-    if job.start.is_some() || job.every_seconds.is_some() {
-        let mut schedule = Map::new();
-        if let Some(start) = job.start {
-            schedule.insert("start".to_string(), json!(said(start)));
-        }
-        if let Some(every) = job.every_seconds {
-            schedule.insert("every_seconds".to_string(), json!(every));
-        }
-        said_of.insert("schedule".to_string(), Value::Object(schedule));
+    if let Some(cron) = &job.cron {
+        said_of.insert("cron".to_string(), json!(cron));
     }
     if let Some(count) = job.count {
         said_of.insert("count".to_string(), json!(count));
@@ -330,7 +292,7 @@ pub async fn tick(state: &Shared, now: DateTime<Utc>) -> Result<Vec<JoinHandle<(
     let mut begun = Vec::new();
     for job in store::due(instance, now).await? {
         // Rules 4 and 6.
-        let again = job.every_seconds.map(|every| next_due(job.start.unwrap_or(job.created), every, now));
+        let again = job.cron.as_deref().and_then(|cron| next_due(cron, now).ok());
         // Rule 5.
         if job.started.is_some() {
             store::skip(instance, job.id, again).await?;
@@ -447,41 +409,47 @@ mod tests {
     }
 
     #[test]
-    fn a_repeat_keeps_to_its_times() {
-        // Before its start, at it, between two times, and on one.
-        assert_eq!(next_due(at(100), 60, at(0)), at(100));
-        assert_eq!(next_due(at(0), 60, at(0)), at(60));
-        assert_eq!(next_due(at(0), 60, at(59)), at(60));
-        assert_eq!(next_due(at(0), 60, at(60)), at(120));
+    fn a_schedule_keeps_to_its_times() {
+        // `at(0)` is 2027-01-15T08:00:00Z. On a time, and between two:
+        // the next is always after.
+        assert_eq!(next_due("* * * * *", at(0)), Ok(at(60)));
+        assert_eq!(next_due("* * * * *", at(59)), Ok(at(60)));
+        assert_eq!(next_due("* * * * *", at(60)), Ok(at(120)));
+        // Its times are UTC.
+        assert_eq!(next_due("0 9 * * *", at(0)), Ok(at(3600)));
+        assert_eq!(next_due("0 9 * * *", at(3600)), Ok(at(3600 + 86400)));
+        assert_eq!(next_due("  */15 8 15 1 * ", at(0)), Ok(at(900)));
         // Rule 6: what passed is not made up.
-        assert_eq!(next_due(at(0), 3600, at(9000)), at(10800));
+        assert_eq!(next_due("0 * * * *", at(9000)), Ok(at(10800)));
+        // Five fields, and no other number of them.
+        for cron in ["tomorrow", "", "* * * *", "* * * * * *", "0 0 9 * * * 2027", "61 * * * *"] {
+            assert!(next_due(cron, at(0)).expect_err("no expression").contains("is not"), "{cron}");
+        }
+        // A day there is none of.
+        assert!(next_due("0 0 30 2 *", at(0)).is_err());
     }
 
     #[test]
     fn a_job_is_planned_from_what_is_asked() {
         // Rule 2.
         let once = planned(asked(json!({ "tool": "x_run_psyop", "arguments": { "name": "eth" } })), at(0)).expect("a job");
-        assert_eq!((once.tool.as_str(), once.arguments.get("name"), once.start, once.every_seconds, once.count, once.next, once.created), ("x_run_psyop", Some(&json!("eth")), None, None, None, at(0), at(0)));
-        assert!(planned(asked(json!({ "tool": "t", "count": 2 })), at(0)).expect_err("no schedule").contains("there is no `schedule`"));
-        // Rule 3.
-        let later = planned(asked(json!({ "tool": "t", "schedule": { "start": "2027-01-15T08:01:40+00:00" }, "count": 1 })), at(0)).expect("a job");
-        assert_eq!((later.start, later.every_seconds, later.count, later.next), (Some(at(100)), None, None, at(100)));
-        let repeat = planned(asked(json!({ "tool": "t", "schedule": { "every_seconds": 3600 }, "count": 5, "notification": "Look." })), at(0)).expect("a job");
-        assert_eq!((repeat.start, repeat.every_seconds, repeat.count, repeat.next, repeat.notification.as_deref()), (None, Some(3600), Some(5), at(0), Some("Look.")));
-        assert_eq!(planned(asked(json!({ "tool": "t", "schedule": { "every_seconds": 60 } })), at(0)).expect("a job").count, None);
+        assert_eq!((once.tool.as_str(), once.arguments.get("name"), once.cron.as_deref(), once.count, once.next, once.created), ("x_run_psyop", Some(&json!("eth")), None, None, at(0), at(0)));
+        assert!(planned(asked(json!({ "tool": "t", "count": 2 })), at(0)).expect_err("no schedule").contains("there is no `cron`"));
+        // Rule 3: never before the first of its times after it was made.
+        let later = planned(asked(json!({ "tool": "t", "cron": "0 9 * * *", "count": 1 })), at(0)).expect("a job");
+        assert_eq!((later.cron.as_deref(), later.count, later.next), (Some("0 9 * * *"), Some(1), at(3600)));
+        let repeat = planned(asked(json!({ "tool": "t", "cron": "* * * * *", "notification": "Look." })), at(0)).expect("a job");
+        assert_eq!((repeat.count, repeat.next, repeat.notification.as_deref()), (None, at(60), Some("Look.")));
         // What is no job.
         for (what, why) in [
             (json!({ "tool": "" }), "1 to 200 characters"),
             (json!({ "tool": "t", "notification": "" }), "1 to 2000 characters"),
-            (json!({ "tool": "t", "schedule": {} }), "neither when to `start` nor `every_seconds`"),
-            (json!({ "tool": "t", "schedule": { "start": "tomorrow" } }), "`tomorrow` is not"),
-            (json!({ "tool": "t", "schedule": { "every_seconds": 59 } }), "from 60 to"),
-            (json!({ "tool": "t", "schedule": { "every_seconds": 60 }, "count": 0 }), "at least 1"),
-            (json!({ "tool": "t", "schedule": { "start": "2027-01-15T08:01:40Z" }, "count": 2 }), "no `every_seconds`"),
+            (json!({ "tool": "t", "cron": "tomorrow" }), "`tomorrow` is not"),
+            (json!({ "tool": "t", "cron": "* * * * *", "count": 0 }), "at least 1"),
         ] {
             assert!(planned(asked(what.clone()), at(0)).expect_err("refused").contains(why), "{what}");
         }
-        assert!(serde_json::from_value::<Create>(json!({ "tool": "t", "every_seconds": 60 })).is_err());
+        assert!(serde_json::from_value::<Create>(json!({ "tool": "t", "schedule": { "every_seconds": 60 } })).is_err());
     }
 
     #[test]
@@ -511,29 +479,29 @@ mod tests {
     }
 
     #[test]
-    fn a_schedule_starts_later_repeats_and_ends_after_its_count() {
+    fn a_schedule_runs_at_its_times_and_ends_after_its_count() {
         block_on(async {
             let fake = Arc::new(Fake::default());
             let Some(state) = faked(&fake, "repeat").await else { return };
             fake.answers.lock().expect("the fake").extend([Answer { error: false, content: vec![ContentBlock::text("first")] }, Answer::none("second failed")]);
-            create(&state, asked(json!({ "tool": "t", "schedule": { "start": "2027-01-15T08:01:40Z", "every_seconds": 60 }, "count": 2, "notification": "Psyop eth ran.\nCheck the queue." })), at(0)).await.expect("made");
-            // Rule 3: not before its start.
-            assert_eq!(ran(&state, at(99)).await, 0);
-            assert_eq!(ran(&state, at(100)).await, 1);
+            create(&state, asked(json!({ "tool": "t", "cron": "* * * * *", "count": 2, "notification": "Psyop eth ran.\nCheck the queue." })), at(0)).await.expect("made");
+            // Rule 3: not before the first of its times.
+            assert_eq!(ran(&state, at(59)).await, 0);
+            assert_eq!(ran(&state, at(60)).await, 1);
             let job = &list(&state, Asked::default()).await.expect("listed")["jobs"][0];
-            assert_eq!((job["state"].clone(), job["runs"].clone(), job["runs_left"].clone(), job["next"].clone(), job["schedule"].clone()), (json!("scheduled"), json!(1), json!(1), json!("2027-01-15T08:02:40Z"), json!({ "start": "2027-01-15T08:01:40Z", "every_seconds": 60 })));
+            assert_eq!((job["state"].clone(), job["runs"].clone(), job["runs_left"].clone(), job["next"].clone(), job["cron"].clone()), (json!("scheduled"), json!(1), json!(1), json!("2027-01-15T08:02:00Z"), json!("* * * * *")));
             // Rule 4: not between two times.
-            assert_eq!(ran(&state, at(130)).await, 0);
-            assert_eq!(ran(&state, at(161)).await, 1);
+            assert_eq!(ran(&state, at(90)).await, 0);
+            assert_eq!(ran(&state, at(121)).await, 1);
             // After its count, never.
             assert_eq!(ran(&state, at(100_000)).await, 0);
             // Rule 7: the notification, as it was given.
             assert_eq!(told(&fake), ["<Background>\nPsyop eth ran.\nCheck the queue.\n</Background>"; 2]);
             // Rule 8: the oldest first.
             let (of, answered) = result(&state, 0).await;
-            assert_eq!((of["run"].clone(), of["started"].clone(), of["error"].clone(), of["unread"].clone(), of["ended"].clone(), answered), (json!(1), json!("2027-01-15T08:01:40Z"), json!(false), json!(1), json!(false), vec!["first".to_string()]));
+            assert_eq!((of["run"].clone(), of["started"].clone(), of["error"].clone(), of["unread"].clone(), of["ended"].clone(), answered), (json!(1), json!("2027-01-15T08:01:00Z"), json!(false), json!(1), json!(false), vec!["first".to_string()]));
             let (of, answered) = result(&state, 0).await;
-            assert_eq!((of["run"].clone(), of["started"].clone(), of["error"].clone(), of["unread"].clone(), of["ended"].clone(), answered), (json!(2), json!("2027-01-15T08:02:41Z"), json!(true), json!(0), json!(true), vec!["second failed".to_string()]));
+            assert_eq!((of["run"].clone(), of["started"].clone(), of["error"].clone(), of["unread"].clone(), of["ended"].clone(), answered), (json!(2), json!("2027-01-15T08:02:01Z"), json!(true), json!(0), json!(true), vec!["second failed".to_string()]));
         });
     }
 
@@ -542,8 +510,8 @@ mod tests {
         block_on(async {
             let fake = Arc::new(Fake::default());
             let Some(state) = faked(&fake, "overdue").await else { return };
-            create(&state, asked(json!({ "tool": "t", "schedule": { "every_seconds": 3600 } })), at(0)).await.expect("made");
-            // Rule 6: two and a half periods late.
+            create(&state, asked(json!({ "tool": "t", "cron": "0 * * * *" })), at(0)).await.expect("made");
+            // Rule 6: an hour and a half late, with one time missed.
             assert_eq!(ran(&state, at(9000)).await, 1);
             assert_eq!(ran(&state, at(9001)).await, 0);
             assert_eq!(list(&state, Asked::default()).await.expect("listed")["jobs"][0]["next"], json!(said(at(10800))));
@@ -559,20 +527,20 @@ mod tests {
             let Some(state) = faked(&fake, "skip").await else { return };
             let gate = Arc::new(Notify::new());
             *fake.gate.lock().expect("the fake") = Some(gate.clone());
-            create(&state, asked(json!({ "tool": "slow", "schedule": { "every_seconds": 60 } })), at(0)).await.expect("made");
-            let begun = tick(&state, at(0)).await.expect("a tick");
+            create(&state, asked(json!({ "tool": "slow", "cron": "* * * * *" })), at(0)).await.expect("made");
+            let begun = tick(&state, at(60)).await.expect("a tick");
             assert_eq!(begun.len(), 1);
             assert!(read(&state, 0).await.expect_err("running").contains("has not ended"));
             // Rule 5.
-            assert_eq!(tick(&state, at(60)).await.expect("a tick").len(), 0);
+            assert_eq!(tick(&state, at(120)).await.expect("a tick").len(), 0);
             let job = &list(&state, Asked::default()).await.expect("listed")["jobs"][0];
-            assert_eq!((job["state"].clone(), job["runs"].clone(), job["skipped"].clone(), job["started"].clone(), job["next"].clone()), (json!("running"), json!(1), json!(1), json!(said(at(0))), json!(said(at(120)))));
+            assert_eq!((job["state"].clone(), job["runs"].clone(), job["skipped"].clone(), job["started"].clone(), job["next"].clone()), (json!("running"), json!(1), json!(1), json!(said(at(60))), json!(said(at(180)))));
             gate.notify_one();
             for run in begun {
                 run.await.expect("a run");
             }
             gate.notify_one();
-            assert_eq!(ran(&state, at(120)).await, 1);
+            assert_eq!(ran(&state, at(180)).await, 1);
             assert_eq!(list(&state, Asked::default()).await.expect("listed")["jobs"][0]["unread"], json!(2));
         });
     }
@@ -584,7 +552,7 @@ mod tests {
             let Some(state) = faked(&fake, "delete").await else { return };
             *fake.gate.lock().expect("the fake") = Some(Arc::new(Notify::new()));
             create(&state, asked(json!({ "tool": "slow" })), at(0)).await.expect("made");
-            create(&state, asked(json!({ "tool": "later", "schedule": { "start": "2027-01-15T09:00:00Z" } })), at(0)).await.expect("made");
+            create(&state, asked(json!({ "tool": "later", "cron": "0 9 * * *" })), at(0)).await.expect("made");
             let begun = tick(&state, at(0)).await.expect("a tick");
             // Rule 9.
             assert_eq!(delete(&state, 0).await, Ok(json!({ "id": 0, "deleted": true, "stopped": true })));
@@ -627,7 +595,7 @@ mod tests {
             let fake = Arc::new(Fake::default());
             let Some(state) = faked(&fake, "most").await else { return };
             for _ in 0..64 {
-                create(&state, asked(json!({ "tool": "t", "schedule": { "start": "2027-01-15T09:00:00Z" } })), at(0)).await.expect("made");
+                create(&state, asked(json!({ "tool": "t", "cron": "0 9 * * *" })), at(0)).await.expect("made");
             }
             // Rule 11.
             assert!(create(&state, asked(json!({ "tool": "t" })), at(0)).await.expect_err("too many").contains("64 jobs already"));
