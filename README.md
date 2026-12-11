@@ -20,6 +20,7 @@ or again and again on a schedule.
 | `list_jobs` | the jobs, by id |
 | `read_job` | reads the oldest unread result of a job, with when its call started and finished |
 | `delete_job` | deletes a job, and stops its call in progress |
+| `get_time` | the time now, in UTC and where the daemon runs, to write a `cron` by |
 
 When a run ends the agent is sent a message: the job's `notification`,
 exactly as it was given, or `Job N has finished`. Each agent has a

@@ -35,7 +35,7 @@ use std::io::Write as _;
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDateTime, Offset as _, SecondsFormat, Utc};
 use croner::parser::{CronParser, Seconds, Year};
 use diverge_sdk::daemon::key;
 use rmcp::model::{ContentBlock, JsonObject};
@@ -232,6 +232,23 @@ pub async fn read(state: &Shared, id: u64) -> Result<Vec<ContentBlock>, String> 
     Ok(content)
 }
 
+/// The moment `now` as a clock that reads `local` states it: an RFC
+/// 3339 time with that clock's offset from UTC.
+pub fn local(now: DateTime<Utc>, local: NaiveDateTime) -> String {
+    let offset = i32::try_from((local - now.naive_utc()).num_seconds()).ok().and_then(FixedOffset::east_opt).unwrap_or_else(|| Utc.fix());
+    now.with_timezone(&offset).to_rfc3339_opts(SecondsFormat::Secs, false)
+}
+
+/// `get_time`: the time now, in UTC, which a `cron` is read in, and
+/// where the daemon runs, which is the only local time there is to
+/// know: see [`zone`](store::zone).
+pub async fn time(state: &Shared, now: DateTime<Utc>) -> Result<Value, String> {
+    let now = DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now);
+    let instance = state.store.instance(&state.client).await?;
+    let (timezone, there) = store::zone(instance, now).await?;
+    Ok(json!({ "utc": said(now), "local": local(now, there), "timezone": timezone }))
+}
+
 /// `delete_job`: rule 9.
 pub async fn delete(state: &Shared, id: u64) -> Result<Value, String> {
     let instance = state.store.instance(&state.client).await?;
@@ -406,6 +423,29 @@ mod tests {
     fn the_agent_is_told_the_notification_as_it_was_given_or_that_the_job_finished() {
         assert_eq!(notice(7, None), "<Background>\nJob 7 has finished\n</Background>");
         assert_eq!(notice(7, Some("  Check the queue.\nThen reply. ")), "<Background>\n  Check the queue.\nThen reply. \n</Background>");
+    }
+
+    #[test]
+    fn a_local_time_is_stated_with_its_offset() {
+        // `at(0)` is 2027-01-15T08:00:00Z.
+        let clock = |hours: i64, minutes: i64| at(hours * 3600 + minutes * 60).naive_utc();
+        assert_eq!(local(at(0), clock(-6, 0)), "2027-01-15T02:00:00-06:00");
+        assert_eq!(local(at(0), clock(9, 0)), "2027-01-15T17:00:00+09:00");
+        assert_eq!(local(at(0), clock(5, 30)), "2027-01-15T13:30:00+05:30");
+        assert_eq!(local(at(0), clock(0, 0)), "2027-01-15T08:00:00+00:00");
+    }
+
+    #[test]
+    fn the_time_is_answered_in_utc_and_where_the_daemon_runs() {
+        block_on(async {
+            let fake = Arc::new(Fake::default());
+            let Some(state) = faked(&fake, "time").await else { return };
+            let time = time(&state, at(0) + chrono::TimeDelta::milliseconds(750)).await.expect("the time");
+            assert_eq!(time["utc"], json!("2027-01-15T08:00:00Z"));
+            // The same moment, by another clock, in a zone that has a name.
+            assert_eq!(DateTime::parse_from_rfc3339(time["local"].as_str().expect("a time")).expect("RFC 3339"), at(0));
+            assert!(!time["timezone"].as_str().expect("a name").is_empty());
+        });
     }
 
     #[test]

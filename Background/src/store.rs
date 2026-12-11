@@ -19,7 +19,7 @@
 //! 6. **A job that is deleted takes its results with it**, and a run
 //!    of it that ends afterwards leaves none.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use diverge_sdk::container_proxy::inside::{Client, Scope};
 use rmcp::model::{ContentBlock, JsonObject};
 use sqlx::postgres::{PgPoolOptions, PgRow};
@@ -229,6 +229,19 @@ pub async fn due(instance: &PgPool, now: DateTime<Utc>) -> Result<Vec<Job>, Stri
 pub async fn interrupted(instance: &PgPool) -> Result<Vec<Job>, String> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!("{JOB} where j.started is not null order by j.id"))).fetch_all(instance).await.map_err(failed)?;
     rows.iter().map(job).collect()
+}
+
+/// The timezone of the machine the daemon runs on, by its name, and
+/// what a clock there reads at `now`.
+///
+/// A container has no timezone but UTC, and nothing tells it another.
+/// The database does: its server is the daemon's own, on the daemon's
+/// machine, and was set up with that machine's timezone, which it
+/// states as `log_timezone`. A connection's own `TimeZone` is not it:
+/// that is whatever the client set.
+pub async fn zone(instance: &PgPool, now: DateTime<Utc>) -> Result<(String, NaiveDateTime), String> {
+    let row = sqlx::query("select current_setting('log_timezone') as zone, ($1::timestamptz at time zone current_setting('log_timezone')) as local").bind(now).fetch_one(instance).await.map_err(failed)?;
+    Ok((row.try_get("zone").map_err(failed)?, row.try_get("local").map_err(failed)?))
 }
 
 /// When the first job is next due, where one is: rule 2.

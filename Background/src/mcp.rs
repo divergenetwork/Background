@@ -20,7 +20,12 @@ use crate::page::Asked;
 use crate::state::Shared;
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 4] = ["create_job", "list_jobs", "read_job", "delete_job"];
+pub const NAMES: [&str; 5] = ["create_job", "list_jobs", "read_job", "delete_job", "get_time"];
+
+/// What `get_time` takes: nothing.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Nothing {}
 
 /// What `list_jobs` takes.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -74,6 +79,11 @@ pub fn all() -> Vec<Tool> {
              A result is read once. A job keeps its 10 newest unread results, and an older one is dropped. A job with no run left is gone once its last result is read. A job with no result yet is an error that says whether it runs now or when it runs next.",
         ),
         tool::<Id>("delete_job", "Delete a job, by its `id`: a call of it in progress is stopped, it runs no more, and its unread results are dropped. Answers the `id`, `deleted`, and `stopped`, whether a call was in progress. An id that is no job's is an error."),
+        tool::<Nothing>(
+            "get_time",
+            "The time now, to write a `cron` by. It takes nothing. Answers `utc`, the time in UTC, which is what a `cron` is read in; `local`, the same moment on the machine the daemon runs on, with its offset from UTC; and `timezone`, that machine's zone, by name. \
+             A local time is made a UTC one by taking the offset away: where `local` ends `-06:00`, 09:00 local is 15:00 UTC, which `0 15 * * *` names. Where the zone has summer time the offset changes with it, and a `cron` does not follow: it keeps its UTC times. The zone is the daemon's machine's, which may not be where this agent's people are.",
+        ),
     ]
 }
 
@@ -96,6 +106,10 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Ans
         }
         "read_job" => jobs::read(state, parameters::<Id>(arguments)?.id).await.map(Answered::Content),
         "delete_job" => jobs::delete(state, parameters::<Id>(arguments)?.id).await.map(Answered::Value),
+        "get_time" => {
+            let Nothing {} = parameters(arguments)?;
+            jobs::time(state, Utc::now()).await.map(Answered::Value)
+        }
         _ => Err(format!("there is no tool named {name}")),
     }
 }

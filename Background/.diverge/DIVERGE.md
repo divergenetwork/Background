@@ -61,6 +61,7 @@ Background is a dependency tool. An agent's image declares it:
 | `list_jobs` | the jobs, by id |
 | `read_job` | reads the oldest unread result of a job |
 | `delete_job` | deletes a job, and stops its call in progress |
+| `get_time` | the time now, in UTC and where the daemon runs, to write a `cron` by |
 
 ### `create_job`
 
@@ -169,6 +170,29 @@ what the tool answered, as it answered it.
 - **The job runs no more, and its unread results are dropped.**
 - **It answers** the `id`, `deleted`, and `stopped`, whether a call
   was in progress.
+
+### `get_time`
+
+It takes nothing, and answers the time now:
+
+```json
+{ "utc": "2026-12-12T15:04:09Z", "local": "2026-12-12T09:04:09-06:00", "timezone": "America/Chicago" }
+```
+
+- **`utc`** is the time in UTC, which is what a `cron` is read in.
+- **`local`** is the same moment on the machine the daemon runs on,
+  with its offset from UTC, and **`timezone`** is that machine's
+  zone, by name.
+- **A local time is made a UTC one by taking the offset away.** Where
+  `local` ends `-06:00`, 09:00 local is 15:00 UTC, which
+  `0 15 * * *` names.
+- **A `cron` does not follow summer time.** Where the zone has it, the
+  offset changes with it, and a job keeps its UTC times.
+- **The zone is the daemon's machine's**, which may not be where the
+  agent's people are. A container has no timezone but UTC, and
+  nothing tells it another. Background reads the zone from its
+  database, whose server is the daemon's own and was set up with that
+  machine's timezone.
 
 ## The message
 
