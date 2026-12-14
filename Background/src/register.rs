@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::arguments::Arguments;
 use crate::state::Shared;
 
-/// What the tool asks of the daemon, both over the agent it is
-/// attached to and no other:
+/// What the tool asks of the daemon, both over the agent that has it
+/// and no other:
 ///
 /// - **To connect as it**, which is how a job calls one of the agent's
 ///   own tools: the daemon serves the call as the agent, with the tools
@@ -27,14 +27,13 @@ fn permissions() -> Vec<Grant> {
 }
 
 /// The agent a registration says this Background is of. A Background is
-/// an agent's dependency tool of scope `instance`, and nothing else: a
-/// standalone tool has no agent of its own, and a dependency tool its
-/// template owns is every agent's.
+/// one agent's own, and nothing else, which is what its image's scope,
+/// `instance`, makes every tool of it: a registration that names no
+/// agent as its owner is not one the daemon makes of this image.
 fn agent(request: &Request) -> Result<key::Agent, String> {
     match &request.which {
         Which::Owner(key::Owner::Agent(agent)) => Ok(agent.clone()),
-        Which::Owner(key::Owner::Template) => Err("Background is one agent's, and this one is its template's: declare it with the scope `instance`".to_string()),
-        Which::Index(_) => Err("Background is one agent's dependency tool, and this one is a standalone tool: an agent declares it, with the scope `instance`".to_string()),
+        _ => Err("Background is one agent's own, and this registration names no agent as its owner".to_string()),
     }
 }
 
@@ -43,11 +42,10 @@ fn agent(request: &Request) -> Result<key::Agent, String> {
 /// 1. Arguments that are not [`Arguments`] are `400`, with why: this
 ///    is the only check of them there is, and what it says is what a
 ///    person reads as the tool's start error.
-/// 2. A tool that is not one agent's dependency tool is `400`: see
-///    [`agent`].
+/// 2. A tool that is not one agent's own is `400`: see [`agent`].
 /// 3. A second registration is `409`, whatever it carries.
 /// 4. Otherwise `200`, with [`permissions`]. A tool declares no
-///    dependencies. The jobs are run from then on: see
+///    tools. The jobs are run from then on: see
 ///    [`serve`](crate::jobs::serve).
 pub async fn register(State(state): State<Shared>, Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
     // Rule 1.
@@ -73,17 +71,18 @@ mod tests {
     }
 
     fn registration(which: Value) -> Request {
-        let mut request = json!({ "arguments": {}, "template": "77aa", "image": { "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "references": [] }, "kind": "dependency_tool" });
+        let mut request = json!({ "arguments": {}, "template": "77aa", "image": { "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "references": [] }, "kind": "tool" });
         request.as_object_mut().expect("an object").extend(which.as_object().expect("an object").clone());
         serde_json::from_value(request).expect("a registration")
     }
 
     #[test]
-    fn a_background_is_one_agents_dependency_tool() {
+    fn a_background_is_one_agents_own() {
         let helper = json!({ "template": "9f2c", "index": 2, "name": "helper" });
         let agent = agent(&registration(json!({ "owner": { "agent": helper } }))).expect("an agent's");
         assert_eq!((agent.template.as_str(), agent.index, agent.name.as_deref()), ("9f2c", 2, Some("helper")));
-        assert!(super::agent(&registration(json!({ "owner": "template" }))).expect_err("its template's").contains("scope `instance`"));
-        assert!(super::agent(&registration(json!({ "index": 0 }))).expect_err("standalone").contains("standalone tool"));
+        for other in [json!({ "owner": "template" }), json!({ "index": 0 })] {
+            assert!(super::agent(&registration(other.clone())).expect_err("no agent's").contains("names no agent as its owner"), "{other}");
+        }
     }
 }
