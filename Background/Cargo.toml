@@ -4,7 +4,7 @@
 name = "background"
 publish = false
 # The image's version: what a release tags it with.
-version = "1.0.2"
+version = "1.0.3"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
