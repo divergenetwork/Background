@@ -70,7 +70,7 @@ impl Calls {
             return fake.call(tool, arguments, stop).await;
         }
         // Rule 1.
-        let request = connect::client::request::Frame { agent: named(agent), relay: None, via: None };
+        let request = connect::client::request::Frame { agent: named(agent), relay: None };
         let connected = self
             .daemon
             .open(client, "the connection as the agent", |handle| {
@@ -110,7 +110,7 @@ impl Calls {
             fake.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(text);
             return Ok(());
         }
-        let request = message::client::request::Frame { agent: named(agent), message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] }, watch: None, relay: None, account: None, via: None };
+        let request = message::client::request::Frame { agent: diverge_sdk::daemon::endpoints::agents::message::client::request::Recipient::Here(named(agent)), message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] }, watch: None, relay: None, account: None };
         let answered = self
             .daemon
             .open(client, "the message", |handle| {
