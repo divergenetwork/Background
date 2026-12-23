@@ -21,7 +21,7 @@
 
 mod arguments;
 mod calls;
-mod daemon;
+mod civilization;
 mod jobs;
 mod mcp;
 mod page;

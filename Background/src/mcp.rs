@@ -81,8 +81,8 @@ pub fn all() -> Vec<Tool> {
         tool::<Id>("delete_job", "Delete a job, by its `id`: a call of it in progress is stopped, it runs no more, and its unread results are dropped. Answers the `id`, `deleted`, and `stopped`, whether a call was in progress. An id that is no job's is an error."),
         tool::<Nothing>(
             "get_time",
-            "The time now, to write a `cron` by. It takes nothing. Answers `utc`, the time in UTC, which is what a `cron` is read in; `local`, the same moment on the machine the daemon runs on, with its offset from UTC; and `timezone`, that machine's zone, by name. \
-             A local time is made a UTC one by taking the offset away: where `local` ends `-06:00`, 09:00 local is 15:00 UTC, which `0 15 * * *` names. Where the zone has summer time the offset changes with it, and a `cron` does not follow: it keeps its UTC times. The zone is the daemon's machine's, which may not be where this agent's people are.",
+            "The time now, to write a `cron` by. It takes nothing. Answers `utc`, the time in UTC, which is what a `cron` is read in; `local`, the same moment on the machine the civilization runs on, with its offset from UTC; and `timezone`, that machine's zone, by name. \
+             A local time is made a UTC one by taking the offset away: where `local` ends `-06:00`, 09:00 local is 15:00 UTC, which `0 15 * * *` names. Where the zone has summer time the offset changes with it, and a `cron` does not follow: it keeps its UTC times. The zone is the civilization's machine's, which may not be where this agent's people are.",
         ),
     ]
 }

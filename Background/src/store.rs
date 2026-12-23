@@ -231,11 +231,11 @@ pub async fn interrupted(instance: &PgPool) -> Result<Vec<Job>, String> {
     rows.iter().map(job).collect()
 }
 
-/// The timezone of the machine the daemon runs on, by its name, and
+/// The timezone of the machine the civilization runs on, by its name, and
 /// what a clock there reads at `now`.
 ///
 /// A container has no timezone but UTC, and nothing tells it another.
-/// The database does: its server is the daemon's own, on the daemon's
+/// The database does: its server is the civilization's own, on the civilization's
 /// machine, and was set up with that machine's timezone, which it
 /// states as `log_timezone`. A connection's own `TimeZone` is not it:
 /// that is whatever the client set.

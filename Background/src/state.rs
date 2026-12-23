@@ -4,20 +4,20 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use diverge_sdk::container_proxy::inside::Client;
-use diverge_sdk::daemon::key;
+use diverge_sdk::civilization::key;
 use tokio::sync::{Notify, oneshot};
 
 use crate::calls::Calls;
 use crate::store::Store;
 
-/// The container's own: its client of the proxy beside it, the daemon
+/// The container's own: its client of the proxy beside it, the civilization
 /// it calls its agent's tools through, its database, and the calls in
 /// progress.
 #[derive(Default)]
 pub struct State {
-    /// The proxy, as one client: the daemon and Postgres.
+    /// The proxy, as one client: the civilization and Postgres.
     pub client: Client,
-    /// The daemon: the agent's tools, and the agent.
+    /// The civilization: the agent's tools, and the agent.
     pub calls: Calls,
     /// The jobs, and their results.
     pub store: Store,
@@ -41,7 +41,7 @@ impl State {
 /// The state, shared.
 pub type Shared = Arc<State>;
 
-/// A Background for a test: its daemon is `fake`, and its database is
+/// A Background for a test: its civilization is `fake`, and its database is
 /// a new one. Nothing without `BACKGROUND_TEST_POSTGRES`: see
 /// [`fresh`](crate::store::fresh).
 #[cfg(test)]

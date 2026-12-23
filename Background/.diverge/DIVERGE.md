@@ -56,7 +56,7 @@ An agent sees each tool as `background_<name>`.
 | `list_jobs` | the jobs: each one's state, how often it ran, when it is next due, and how many results wait |
 | `read_job` | reads the oldest unread result of a job |
 | `delete_job` | deletes a job, and stops its call in progress |
-| `get_time` | the time now, in UTC and where the daemon runs |
+| `get_time` | the time now, in UTC and where the civilization runs |
 
 A **job** is one call of one of the agent's own tools, by the name the
 agent calls it by, with the arguments the agent gives.
@@ -116,8 +116,8 @@ One is sent for every run that ends, whether the call failed or not.
   its result says so.
 - **A tool's name is not checked when the job is made.** A name that
   is no tool of the agent's is a run that fails.
-- **It has not been run against a live daemon yet.** Its tests play
-  the daemon's part.
+- **It has not been run against a live civilization yet.** Its tests play
+  the civilization's part.
 
 ## What it is allowed to do
 

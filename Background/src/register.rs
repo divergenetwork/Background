@@ -1,12 +1,12 @@
 //! `POST /register`: the registration, once, and what the tool asks of
-//! the daemon.
+//! the civilization.
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::container_proxy::inside::register::response::Response;
-use diverge_sdk::daemon::key;
+use diverge_sdk::civilization::key;
 use diverge_sdk::shared::containers::request::Which;
 use diverge_sdk::shared::permission::{Grant, agents};
 use serde_json::{Value, json};
@@ -14,11 +14,11 @@ use serde_json::{Value, json};
 use crate::arguments::Arguments;
 use crate::state::Shared;
 
-/// What the tool asks of the daemon, both over the agent that has it
+/// What the tool asks of the civilization, both over the agent that has it
 /// and no other:
 ///
 /// - **To connect as it**, which is how a job calls one of the agent's
-///   own tools: the daemon serves the call as the agent, with the tools
+///   own tools: the civilization serves the call as the agent, with the tools
 ///   the agent has, under the names the agent sees.
 /// - **To send it a message**, which is how the agent is told a job has
 ///   finished.
@@ -29,7 +29,7 @@ fn permissions() -> Vec<Grant> {
 /// The agent a registration says this Background is of. A Background is
 /// one agent's own, and nothing else, which is what its image's scope,
 /// `instance`, makes every tool of it: a registration that names no
-/// agent as its owner is not one the daemon makes of this image.
+/// agent as its owner is not one the civilization makes of this image.
 fn agent(request: &Request) -> Result<key::Agent, String> {
     match &request.which {
         Which::Owner(key::Owner::Agent(agent)) => Ok(agent.clone()),

@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, Offset as _, SecondsFormat, Utc};
 use croner::parser::{CronParser, Seconds, Year};
-use diverge_sdk::daemon::key;
+use diverge_sdk::civilization::key;
 use rmcp::model::{ContentBlock, JsonObject};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -240,7 +240,7 @@ pub fn local(now: DateTime<Utc>, local: NaiveDateTime) -> String {
 }
 
 /// `get_time`: the time now, in UTC, which a `cron` is read in, and
-/// where the daemon runs, which is the only local time there is to
+/// where the civilization runs, which is the only local time there is to
 /// know: see [`zone`](store::zone).
 pub async fn time(state: &Shared, now: DateTime<Utc>) -> Result<Value, String> {
     let now = DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now);
@@ -436,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn the_time_is_answered_in_utc_and_where_the_daemon_runs() {
+    fn the_time_is_answered_in_utc_and_where_the_civilization_runs() {
         block_on(async {
             let fake = Arc::new(Fake::default());
             let Some(state) = faked(&fake, "time").await else { return };
