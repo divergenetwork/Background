@@ -25,3 +25,7 @@ What follows is for building and releasing the image.
 cargo test --locked
 podman build -f Containerfile .
 ```
+
+## License
+
+[MIT](LICENSE), © Objective Artificial Intelligence, Inc.
