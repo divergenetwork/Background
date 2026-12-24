@@ -110,7 +110,7 @@ impl Calls {
             fake.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(text);
             return Ok(());
         }
-        let request = message::client::request::Frame { agent: diverge_sdk::civilization::endpoints::agents::message::client::request::Recipient::Here(named(agent)), message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] }, watch: None, relay: None, account: None };
+        let request = message::client::request::Frame { agent: named(agent), message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] }, watch: None, relay: None };
         let answered = self
             .civilization
             .open(client, "the message", |handle| {
