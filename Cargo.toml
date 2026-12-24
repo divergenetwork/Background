@@ -6,7 +6,7 @@ publish = false
 # The image's version: what a release tags it with.
 version = "1.0.4"
 edition = "2024"
-authors = ["Ronald Lewis Riggles III"]
+authors = ["Objective Artificial Intelligence, Inc."]
 license = "MIT"
 repository = "https://github.com/divergenetwork/Background"
 
