@@ -1,16 +1,20 @@
-# Background: a tool an agent has its own tool calls made with, in the
-# background, once or on a schedule. Its one member is its image.
-[workspace]
-resolver = "3"
-members = ["Background"]
-
-[workspace.package]
+# The image `background`: the tool an agent has its own tool calls
+# made with, in the background, once or on a schedule.
+[package]
+name = "background"
+publish = false
+# The image's version: what a release tags it with.
+version = "1.0.3"
 edition = "2024"
 authors = ["Ronald Lewis Riggles III"]
 license = "MIT"
 repository = "https://github.com/divergenetwork/Background"
 
-[workspace.dependencies]
+[[bin]]
+name = "background"
+path = "src/main.rs"
+
+[dependencies]
 diverge-sdk = { version = "1.1.0" }
 axum = { version = "0.8.9" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
@@ -20,4 +24,4 @@ schemars = { version = "1.2.3" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
-tokio = { version = "1.54.1", default-features = false, features = ["net", "rt-multi-thread", "sync"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net", "rt-multi-thread", "sync", "macros", "time"] }
