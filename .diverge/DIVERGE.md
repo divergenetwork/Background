@@ -118,6 +118,8 @@ One is sent for every run that ends, whether the call failed or not.
   its result says so.
 - **A tool's name is not checked when the job is made.** A name that
   is no tool of the agent's is a run that fails.
+- **It has not been run against a live civilization yet.** Its tests play
+  the civilization's part.
 
 ## What it is allowed to do
 
