@@ -20,6 +20,8 @@
 //! 6. **An agent is told something by a message**, as a chat message
 //!    from anyone is: one that is not running is started by it.
 //! 7. **Each request says why it is made**, and of which job.
+//! 8. **A request refused is not made again**; one that failed, or got no
+//!    answer from the authorizer, is, once.
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::civilization::endpoints::agents::{connect, message};
@@ -27,7 +29,7 @@ use diverge_sdk::civilization::{key, reference};
 use rmcp::model::{CallToolRequestParams, ContentBlock, JsonObject};
 use tokio::sync::oneshot;
 
-use crate::civilization::Civilization;
+use crate::civilization::{Civilization, Failure};
 
 /// What a call came to: rule 3.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +64,33 @@ fn named(agent: &key::Agent) -> reference::Agent {
     reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }
 }
 
+/// An answer of the civilization's, as it is said.
+fn said(answer: &impl serde::Serialize) -> String {
+    serde_json::to_string(answer).unwrap_or_default()
+}
+
+/// Why the agent was not connected to, and so whether to ask again: rule 8.
+fn unconnected(error: connect::client::execute::ExecuteError) -> Failure {
+    use connect::client::execute::ExecuteError as Error;
+    let why = error.to_string();
+    match error {
+        Error::Unauthorized | Error::UnauthorizedWithMessage(_) | Error::NotFound | Error::Request(_) => Failure::Refused(why),
+        Error::UnauthorizedWithError(error) | Error::Civilization(error) => Failure::Failed(format!("{why}: {}", said(&error))),
+        _ => Failure::Lost(why),
+    }
+}
+
+/// Whether the message was delivered, and if not, whether to ask again:
+/// rule 8.
+fn undelivered(answer: message::server::response::Frame) -> Result<(), Failure> {
+    use message::server::response::Frame;
+    match answer {
+        Frame::Delivered => Ok(()),
+        Frame::UnauthorizedWithError(_) | Frame::Error(_) => Err(Failure::Failed(said(&answer))),
+        _ => Err(Failure::Refused(said(&answer))),
+    }
+}
+
 /// Why Background connects as its agent: rule 7.
 fn calling(job: u64, tool: &str) -> String {
     format!("Calling {tool} as the agent, for job {job} it made in Background")
@@ -84,9 +113,9 @@ impl Calls {
         let request = connect::client::request::Frame { agent: named(agent), justification: Some(calling(job, tool)), relay: None };
         let connected = self
             .civilization
-            .open(client, "the connection as the agent", |handle| {
+            .ask(client, "the connection as the agent", |handle| {
                 let request = request.clone();
-                async move { connect::client::execute::execute(&handle, &request).await }
+                async move { connect::client::execute::execute(&handle, &request).await.map_err(unconnected) }
             })
             .await;
         let connected = match connected {
@@ -122,17 +151,12 @@ impl Calls {
             return Ok(());
         }
         let request = message::client::request::Frame { agent: named(agent), message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] }, watch: None, justification: Some(telling(job)), relay: None };
-        let answered = self
-            .civilization
-            .open(client, "the message", |handle| {
+        self.civilization
+            .ask(client, "the message", |handle| {
                 let request = request.clone();
-                async move { message::client::execute::execute(&handle, &request).await }
+                async move { undelivered(message::client::execute::execute(&handle, &request).await.map_err(|error| Failure::Lost(error.to_string()))?) }
             })
-            .await?;
-        match answered {
-            message::server::response::Frame::Delivered => Ok(()),
-            other => Err(format!("the civilization did not deliver the message: {}", serde_json::to_string(&other).unwrap_or_default())),
-        }
+            .await
     }
 }
 
@@ -198,5 +222,23 @@ mod tests {
     fn each_request_says_why_and_of_which_job() {
         assert_eq!(calling(3, "time_now"), "Calling time_now as the agent, for job 3 it made in Background");
         assert_eq!(telling(3), "Telling the agent that a run of job 3 it made in Background has ended");
+    }
+
+    #[test]
+    fn a_clean_refusal_is_told_from_an_authorizer_with_no_answer() {
+        use connect::client::execute::ExecuteError;
+        use message::server::response::Frame;
+        let error = || serde_json::from_value(serde_json::json!("the authorizer is down")).expect("an error");
+        for refused in [unconnected(ExecuteError::Unauthorized), unconnected(ExecuteError::UnauthorizedWithMessage("not you".into())), unconnected(ExecuteError::NotFound)] {
+            assert!(!refused.is_asked_again(), "{refused:?}");
+        }
+        for refused in [Frame::Unauthorized, Frame::UnauthorizedWithMessage("not you".into()), Frame::NoChat] {
+            assert!(!undelivered(refused).expect_err("not delivered").is_asked_again());
+        }
+        for failed in [unconnected(ExecuteError::UnauthorizedWithError(error())), undelivered(Frame::UnauthorizedWithError(error())).expect_err("not delivered")] {
+            assert!(matches!(&failed, Failure::Failed(why) if why.contains("is down")) && failed.is_asked_again(), "{failed:?}");
+        }
+        assert!(matches!(unconnected(ExecuteError::Closed), Failure::Lost(_)));
+        assert_eq!(undelivered(Frame::Delivered), Ok(()));
     }
 }

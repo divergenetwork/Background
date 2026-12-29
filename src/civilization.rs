@@ -5,7 +5,6 @@
 //! scope of its own. So the connection is dialled once and kept, and
 //! not once for every call.
 
-use std::fmt::Display;
 use std::future::Future;
 
 use diverge_sdk::container_proxy::inside::Client;
@@ -33,28 +32,50 @@ impl Civilization {
         Ok(handle)
     }
 
-    /// Open a request on the civilization: `open`, handed the connection.
-    /// The rules:
+    /// Ask the civilization `what`: `ask`, handed the connection. The
+    /// rules:
     ///
-    /// 1. The connection kept is tried first.
-    /// 2. A request that does not open on it has reached nobody: the
-    ///    connection is gone. It is forgotten, a new one dialled, and
-    ///    the request opened on that, once.
-    /// 3. A request that does not open on a new connection is the
-    ///    failure, said as `what` could not be asked.
-    pub async fn open<T, E, F, O>(&self, client: &Client, what: &str, open: F) -> Result<T, String>
+    /// 1. **A refusal is respected**: it is the answer, and is not asked
+    ///    again.
+    /// 2. **What failed is asked once more**, on the same connection.
+    /// 3. **What was lost is asked once more, on a new connection.**
+    /// 4. **The second answer is the last**, whatever it is.
+    pub async fn ask<T, F, O>(&self, client: &Client, what: &str, ask: F) -> Result<T, String>
     where
-        E: Display,
         F: Fn(Handle) -> O,
-        O: Future<Output = Result<T, E>>,
+        O: Future<Output = Result<T, Failure>>,
     {
-        // Rule 1.
-        if let Ok(opened) = open(self.handle(client).await?).await {
-            return Ok(opened);
+        let mut asked = ask(self.handle(client).await?).await;
+        if let Err(failure) = &asked
+            && failure.is_asked_again()
+        {
+            if matches!(failure, Failure::Lost(_)) {
+                *self.handle.lock().await = None;
+            }
+            asked = ask(self.handle(client).await?).await;
         }
-        // Rule 2.
-        *self.handle.lock().await = None;
-        // Rule 3.
-        open(self.handle(client).await?).await.map_err(|error| format!("{what} could not be asked of the civilization: {error}"))
+        asked.map_err(|failure| match failure {
+            Failure::Refused(why) => format!("{what} was refused: {why}"),
+            Failure::Failed(why) | Failure::Lost(why) => format!("{what} could not be asked of the civilization: {why}"),
+        })
+    }
+}
+
+/// Why a request was not done.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Failure {
+    /// The civilization's answer is no: not authorized, or no such agent.
+    Refused(String),
+    /// Something went wrong over there: the authorizer gave no answer, or
+    /// the civilization failed.
+    Failed(String),
+    /// No answer came back: the connection is gone.
+    Lost(String),
+}
+
+impl Failure {
+    /// Whether what failed so is asked once more: anything but a refusal.
+    pub fn is_asked_again(&self) -> bool {
+        !matches!(self, Failure::Refused(_))
     }
 }

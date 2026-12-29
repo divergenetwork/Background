@@ -144,7 +144,7 @@ them: attached again, it goes on with its jobs.
 
 | what you see | why, and what to do |
 |---|---|
-| every result says the connection as the agent could not be asked | the template's `authorizer` does not allow `agents/connect`: make a template with one that does |
+| every result says the connection as the agent was refused | the template's `authorizer` does not allow `agents/connect`: make a template with one that does |
 | results wait unread, and the agent was never told | it does not allow `agents/message`. The tool's log shows each request, and whether it was authorized |
 
 Source: [github.com/divergenetwork/Background](https://github.com/divergenetwork/Background).
