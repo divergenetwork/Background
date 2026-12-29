@@ -1,11 +1,11 @@
 //! What every door of the program shares.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::civilization::key;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Mutex, Notify, oneshot};
 
 use crate::calls::Calls;
 use crate::store::Store;

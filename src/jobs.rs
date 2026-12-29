@@ -32,7 +32,6 @@
 //! 11. **At most [`MOST`] jobs.** One more is refused.
 
 use std::io::Write as _;
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, Offset as _, SecondsFormat, Utc};
@@ -253,7 +252,7 @@ pub async fn time(state: &Shared, now: DateTime<Utc>) -> Result<Value, String> {
 pub async fn delete(state: &Shared, id: u64) -> Result<Value, String> {
     let instance = state.store.instance(&state.client).await?;
     let removed = store::remove(instance, id).await?;
-    let stop = state.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+    let stop = state.running.lock().await.remove(&id);
     let stopped = stop.is_some_and(|stop| stop.send(()).is_ok());
     if !removed {
         return Err(none(id));
@@ -287,17 +286,17 @@ async fn settle(state: &Shared, agent: &key::Agent, job: &Job, kept: Kept) {
         }
     };
     // A job that was deleted meanwhile has no result, and tells nobody.
-    if there && let Err(why) = state.calls.tell(&state.client, agent, notice(job.id, job.notification.as_deref())).await {
+    if there && let Err(why) = state.calls.tell(&state.client, agent, job.id, notice(job.id, job.notification.as_deref())).await {
         log(&format!("the agent could not be told of job {}: {why}", job.id));
     }
 }
 
 /// One run of `job`, begun at `started`: rules 1 and 7.
 async fn run(state: Shared, agent: key::Agent, job: Job, run: u64, started: DateTime<Utc>, stop: oneshot::Receiver<()>) {
-    let answer = state.calls.call(&state.client, &agent, &job.tool, job.arguments.clone(), stop).await;
+    let answer = state.calls.call(&state.client, &agent, job.id, &job.tool, job.arguments.clone(), stop).await;
     // Rule 9: a call that was stopped is a deleted job's.
     let Some(answer) = answer else { return };
-    state.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&job.id);
+    state.running.lock().await.remove(&job.id);
     settle(&state, &agent, &job, Kept { run, started, finished: Utc::now(), error: answer.error, content: answer.content }).await;
 }
 
@@ -324,7 +323,7 @@ pub async fn tick(state: &Shared, now: DateTime<Utc>) -> Result<Vec<JoinHandle<(
         // What stops the call is kept before the call is made, so a
         // job deleted at once is stopped all the same.
         let (stop, stopped) = oneshot::channel();
-        state.running.lock().unwrap_or_else(PoisonError::into_inner).insert(job.id, stop);
+        state.running.lock().await.insert(job.id, stop);
         begun.push(tokio::spawn(run(state.clone(), agent.clone(), job, number, now, stopped)));
     }
     Ok(begun)
@@ -411,8 +410,8 @@ mod tests {
         (serde_json::from_str(&texts[0]).expect("what is said of it"), texts[1..].to_vec())
     }
 
-    fn told(fake: &Fake) -> Vec<String> {
-        fake.told.lock().expect("the fake").clone()
+    async fn told(fake: &Fake) -> Vec<String> {
+        fake.told.lock().await.clone()
     }
 
     fn block_on(test: impl Future<Output = ()>) {
@@ -501,9 +500,9 @@ mod tests {
             assert_eq!((made["id"].clone(), made["state"].clone(), made["next"].clone(), made["unread"].clone()), (json!(0), json!("scheduled"), json!("2027-01-15T08:00:00Z"), json!(0)));
             assert!(read(&state, 0).await.expect_err("not run").contains("it next runs at"));
             assert_eq!(ran(&state, at(0)).await, 1);
-            assert_eq!(*fake.called.lock().expect("the fake"), [("x_run_psyop".to_string(), json!({ "name": "eth" }).as_object().expect("an object").clone())]);
+            assert_eq!(*fake.called.lock().await, [("x_run_psyop".to_string(), json!({ "name": "eth" }).as_object().expect("an object").clone())]);
             // Rule 7.
-            assert_eq!(told(&fake), ["<Background>\nJob 0 has finished\n</Background>"]);
+            assert_eq!(told(&fake).await, ["<Background>\nJob 0 has finished\n</Background>"]);
             let listed = list(&state, Asked::default()).await.expect("listed");
             assert_eq!((listed["jobs"][0]["state"].clone(), listed["jobs"][0]["runs"].clone(), listed["jobs"][0]["unread"].clone(), listed["jobs"][0].get("next")), (json!("finished"), json!(1), json!(1), None));
             // It is not due again.
@@ -523,7 +522,7 @@ mod tests {
         block_on(async {
             let fake = Arc::new(Fake::default());
             let Some(state) = faked(&fake, "repeat").await else { return };
-            fake.answers.lock().expect("the fake").extend([Answer { error: false, content: vec![ContentBlock::text("first")] }, Answer::none("second failed")]);
+            fake.answers.lock().await.extend([Answer { error: false, content: vec![ContentBlock::text("first")] }, Answer::none("second failed")]);
             create(&state, asked(json!({ "tool": "t", "cron": "* * * * *", "count": 2, "notification": "Psyop eth ran.\nCheck the queue." })), at(0)).await.expect("made");
             // Rule 3: not before the first of its times.
             assert_eq!(ran(&state, at(59)).await, 0);
@@ -536,7 +535,7 @@ mod tests {
             // After its count, never.
             assert_eq!(ran(&state, at(100_000)).await, 0);
             // Rule 7: the notification, as it was given.
-            assert_eq!(told(&fake), ["<Background>\nPsyop eth ran.\nCheck the queue.\n</Background>"; 2]);
+            assert_eq!(told(&fake).await, ["<Background>\nPsyop eth ran.\nCheck the queue.\n</Background>"; 2]);
             // Rule 8: the oldest first.
             let (of, answered) = result(&state, 0).await;
             assert_eq!((of["run"].clone(), of["started"].clone(), of["error"].clone(), of["unread"].clone(), of["ended"].clone(), answered), (json!(1), json!("2027-01-15T08:01:00Z"), json!(false), json!(1), json!(false), vec!["first".to_string()]));
@@ -566,7 +565,7 @@ mod tests {
             let fake = Arc::new(Fake::default());
             let Some(state) = faked(&fake, "skip").await else { return };
             let gate = Arc::new(Notify::new());
-            *fake.gate.lock().expect("the fake") = Some(gate.clone());
+            *fake.gate.lock().await = Some(gate.clone());
             create(&state, asked(json!({ "tool": "slow", "cron": "* * * * *" })), at(0)).await.expect("made");
             let begun = tick(&state, at(60)).await.expect("a tick");
             assert_eq!(begun.len(), 1);
@@ -590,7 +589,7 @@ mod tests {
         block_on(async {
             let fake = Arc::new(Fake::default());
             let Some(state) = faked(&fake, "delete").await else { return };
-            *fake.gate.lock().expect("the fake") = Some(Arc::new(Notify::new()));
+            *fake.gate.lock().await = Some(Arc::new(Notify::new()));
             create(&state, asked(json!({ "tool": "slow" })), at(0)).await.expect("made");
             create(&state, asked(json!({ "tool": "later", "cron": "0 9 * * *" })), at(0)).await.expect("made");
             let begun = tick(&state, at(0)).await.expect("a tick");
@@ -599,7 +598,7 @@ mod tests {
             for run in begun {
                 run.await.expect("a run");
             }
-            assert_eq!((fake.stopped.load(Ordering::SeqCst), told(&fake).len()), (1, 0));
+            assert_eq!((fake.stopped.load(Ordering::SeqCst), told(&fake).await.len()), (1, 0));
             assert_eq!(delete(&state, 1).await, Ok(json!({ "id": 1, "deleted": true, "stopped": false })));
             assert!(delete(&state, 1).await.expect_err("gone").contains("there is no job 1"));
             assert_eq!(list(&state, Asked::default()).await.expect("listed")["jobs"], json!([]));
@@ -619,13 +618,13 @@ mod tests {
             store::begin(instance, 0, at(0), None).await.expect("begun");
             // Rule 10.
             recover(&state, at(500)).await.expect("recovered");
-            assert_eq!(told(&fake), ["<Background>\nJob 0 has finished\n</Background>"]);
+            assert_eq!(told(&fake).await, ["<Background>\nJob 0 has finished\n</Background>"]);
             let (of, answered) = result(&state, 0).await;
             assert_eq!((of["run"].clone(), of["started"].clone(), of["finished"].clone(), of["error"].clone(), of["ended"].clone()), (json!(1), json!(said(at(0))), json!(said(at(500))), json!(true), json!(true)));
             assert!(answered[0].contains("Background stopped while this call was in progress"));
             // Nothing is cut off twice.
             recover(&state, at(600)).await.expect("recovered");
-            assert_eq!(told(&fake).len(), 1);
+            assert_eq!(told(&fake).await.len(), 1);
         });
     }
 

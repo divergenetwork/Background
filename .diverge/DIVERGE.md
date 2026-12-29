@@ -25,21 +25,23 @@ then reads what the tool answered.
 
 ## Setting it up
 
-The tool takes no arguments. Make its template, and give it to each
-agent that is to have it:
+Make a tool template, and attach it to each agent that is to have it,
+or list it in the `tools` of an agent template:
 
-```bash
-diverge run tools templates create '{
+```json
+{
   "image": {"digest": "sha256:<this image's digest>",
             "references": [{"registry": "registry.diverge.network", "name": "diverge/background"}]},
   "extra_memory": 0,
   "extra_disk": 0,
-  "arguments": {}
-}'
-# {"created":"<tool template id>"}
-diverge run agents edit '{"agent":{"name":"<agent>"},"patch":[{"op":"add","path":"/tools/<tool template id>","value":{}}]}'
+  "arguments": {},
+  "authorizer": "admin"
+}
 ```
 
+- **`arguments`** is empty: it takes none.
+- **`authorizer`** must let it connect as its agent and message it, or no
+  job works: see [What it is allowed to do](#what-it-is-allowed-to-do).
 - **Each agent has a Background of its own**, with its own jobs. One
   template serves them all.
 - **It runs for as long as the agent has it**, since a job comes due
@@ -116,20 +118,33 @@ One is sent for every run that ends, whether the call failed or not.
   its result says so.
 - **A tool's name is not checked when the job is made.** A name that
   is no tool of the agent's is a run that fails.
-- **It has not been run against a live civilization yet.** Its tests play
-  the civilization's part.
 
 ## What it is allowed to do
 
-Two things, over the agent that has it and no other:
+What its template's `authorizer` allows. It makes two requests, both
+about the agent that has it and no other, and gives a justification with
+each, naming the job:
 
-- **Call the agent's tools as the agent**, which is how a job runs.
-- **Send the agent a message**, which is how it is told a run ended.
+| request | what for |
+|---|---|
+| `agents/connect` | to call the agent's tools as the agent, which is how a job runs |
+| `agents/message` | to tell the agent that a run ended |
+
+`"admin"` allows both, and everything else on your civilization. To allow
+it only these, name an authorizer tool of yours that does. With `"none"`
+every run fails, and the agent is never told.
 
 ## What it keeps
 
-The agent's jobs and their unread results, for as long as the agent
-has the tool. Take the tool from the agent, or delete the agent, and
-they are gone.
+The agent's jobs and their unread results. They are deleted with the tool
+or with the agent. Detached from its agent, the tool stops and keeps
+them: attached again, it goes on with its jobs.
+
+## If it does not work
+
+| what you see | why, and what to do |
+|---|---|
+| every result says the connection as the agent could not be asked | the template's `authorizer` does not allow `agents/connect`: make a template with one that does |
+| results wait unread, and the agent was never told | it does not allow `agents/message`. The tool's log shows each request, and whether it was authorized |
 
 Source: [github.com/divergenetwork/Background](https://github.com/divergenetwork/Background).

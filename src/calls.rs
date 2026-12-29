@@ -19,6 +19,7 @@
 //!    civilization ends it, or it is stopped.
 //! 6. **An agent is told something by a message**, as a chat message
 //!    from anyone is: one that is not running is started by it.
+//! 7. **Each request says why it is made**, and of which job.
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::civilization::endpoints::agents::{connect, message};
@@ -61,16 +62,26 @@ fn named(agent: &key::Agent) -> reference::Agent {
     reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }
 }
 
+/// Why Background connects as its agent: rule 7.
+fn calling(job: u64, tool: &str) -> String {
+    format!("Calling {tool} as the agent, for job {job} it made in Background")
+}
+
+/// Why Background messages its agent: rule 7.
+fn telling(job: u64) -> String {
+    format!("Telling the agent that a run of job {job} it made in Background has ended")
+}
+
 impl Calls {
     /// Call `tool` with `arguments`, as `agent`: rules 1 to 5. Nothing
     /// where `stop` was sent before the call ended.
-    pub async fn call(&self, client: &Client, agent: &key::Agent, tool: &str, arguments: JsonObject, mut stop: oneshot::Receiver<()>) -> Option<Answer> {
+    pub async fn call(&self, client: &Client, agent: &key::Agent, job: u64, tool: &str, arguments: JsonObject, mut stop: oneshot::Receiver<()>) -> Option<Answer> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
             return fake.call(tool, arguments, stop).await;
         }
         // Rule 1.
-        let request = connect::client::request::Frame { agent: named(agent), relay: None };
+        let request = connect::client::request::Frame { agent: named(agent), justification: Some(calling(job, tool)), relay: None };
         let connected = self
             .civilization
             .open(client, "the connection as the agent", |handle| {
@@ -104,13 +115,13 @@ impl Calls {
     }
 
     /// Tell `agent` the `text`, as a message to it: rule 6.
-    pub async fn tell(&self, client: &Client, agent: &key::Agent, text: String) -> Result<(), String> {
+    pub async fn tell(&self, client: &Client, agent: &key::Agent, job: u64, text: String) -> Result<(), String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            fake.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(text);
+            fake.told.lock().await.push(text);
             return Ok(());
         }
-        let request = message::client::request::Frame { agent: named(agent), message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] }, watch: None, relay: None };
+        let request = message::client::request::Frame { agent: named(agent), message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] }, watch: None, justification: Some(telling(job)), relay: None };
         let answered = self
             .civilization
             .open(client, "the message", |handle| {
@@ -130,9 +141,9 @@ impl Calls {
 pub mod fake {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
 
-    use tokio::sync::Notify;
+    use tokio::sync::{Mutex, Notify};
 
     use super::*;
 
@@ -156,8 +167,8 @@ pub mod fake {
     impl Fake {
         /// A call: rules 3 and 4.
         pub async fn call(&self, tool: &str, arguments: JsonObject, mut stop: oneshot::Receiver<()>) -> Option<Answer> {
-            self.called.lock().unwrap_or_else(PoisonError::into_inner).push((tool.to_string(), arguments));
-            let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            self.called.lock().await.push((tool.to_string(), arguments));
+            let gate = self.gate.lock().await.clone();
             if let Some(gate) = gate {
                 tokio::select! {
                     () = gate.notified() => {}
@@ -167,7 +178,7 @@ pub mod fake {
                     }
                 }
             }
-            Some(self.answers.lock().unwrap_or_else(PoisonError::into_inner).pop_front().unwrap_or(Answer { error: false, content: vec![ContentBlock::text("done")] }))
+            Some(self.answers.lock().await.pop_front().unwrap_or(Answer { error: false, content: vec![ContentBlock::text("done")] }))
         }
     }
 
@@ -176,5 +187,16 @@ pub mod fake {
         pub fn of(fake: Arc<Fake>) -> Calls {
             Calls { civilization: Civilization::default(), fake: Some(fake) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_request_says_why_and_of_which_job() {
+        assert_eq!(calling(3, "time_now"), "Calling time_now as the agent, for job 3 it made in Background");
+        assert_eq!(telling(3), "Telling the agent that a run of job 3 it made in Background has ended");
     }
 }

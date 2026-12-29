@@ -1,30 +1,15 @@
-//! `POST /register`: the registration, once, and what the tool asks of
-//! the civilization.
+//! `POST /register`: the registration, once.
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
-use diverge_sdk::container_proxy::inside::register::response::Response;
 use diverge_sdk::civilization::key;
 use diverge_sdk::shared::containers::request::Which;
-use diverge_sdk::shared::permission::{Grant, agents};
 use serde_json::{Value, json};
 
 use crate::arguments::Arguments;
 use crate::state::Shared;
-
-/// What the tool asks of the civilization, both over the agent that has it
-/// and no other:
-///
-/// - **To connect as it**, which is how a job calls one of the agent's
-///   own tools: the civilization serves the call as the agent, with the tools
-///   the agent has, under the names the agent sees.
-/// - **To send it a message**, which is how the agent is told a job has
-///   finished.
-fn permissions() -> Vec<Grant> {
-    vec![Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Connect, agents::Over::Message], within: agents::Within::Attached })]
-}
 
 /// The agent a registration says this Background is of. A Background is
 /// one agent's own, and nothing else, which is what its image's scope,
@@ -44,10 +29,9 @@ fn agent(request: &Request) -> Result<key::Agent, String> {
 ///    person reads as the tool's start error.
 /// 2. A tool that is not one agent's own is `400`: see [`agent`].
 /// 3. A second registration is `409`, whatever it carries.
-/// 4. Otherwise `200`, with [`permissions`]. A tool declares no
-///    tools. The jobs are run from then on: see
+/// 4. Otherwise `204`. The jobs are run from then on: see
 ///    [`serve`](crate::jobs::serve).
-pub async fn register(State(state): State<Shared>, Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
+pub async fn register(State(state): State<Shared>, Json(request): Json<Request>) -> Result<StatusCode, (StatusCode, Json<Value>)> {
     // Rule 1.
     serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "kind": "arguments", "error": error.to_string() }))))?;
     // Rule 2.
@@ -58,17 +42,12 @@ pub async fn register(State(state): State<Shared>, Json(request): Json<Request>)
     }
     // Rule 4. The jobs run from now on, for the container's life.
     tokio::spawn(crate::jobs::serve(state.clone()));
-    Ok((StatusCode::OK, Json(Response { dependencies: Vec::new(), permissions: permissions() })))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_tool_asks_to_connect_as_its_agent_and_to_tell_it() {
-        assert_eq!(serde_json::to_value(permissions()).expect("the grants are JSON"), json!([{ "agents": { "actions": ["connect", "message"], "within": "attached" } }]));
-    }
 
     fn registration(which: Value) -> Request {
         let mut request = json!({ "arguments": {}, "template": "77aa", "image": { "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "references": [] }, "kind": "tool" });
