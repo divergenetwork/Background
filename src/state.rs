@@ -1,11 +1,11 @@
 //! What every door of the program shares.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::civilization::key;
-use tokio::sync::{Mutex, Notify, oneshot};
+use tokio::sync::{Mutex, Notify, OnceCell, oneshot};
 
 use crate::calls::Calls;
 use crate::store::Store;
@@ -23,7 +23,7 @@ pub struct State {
     pub store: Store,
     /// The agent this Background is of, once it is registered: the one
     /// whose tools it calls, and the one it tells.
-    pub agent: OnceLock<key::Agent>,
+    pub agent: OnceCell<key::Agent>,
     /// The calls in progress, by job: what stops each.
     pub running: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     /// Told when a job is made or deleted, so that whatever waits for
